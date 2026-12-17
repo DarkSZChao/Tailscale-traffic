@@ -7,7 +7,7 @@ import sqlite3
 import struct
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from app.collector import Collector
 from app.config import AppConfig
@@ -20,6 +20,7 @@ from app.firewall import Counter, Firewall
 from app.tailscale import Peer, TailscaleClient
 from app.website_collector import (
     DnsCache,
+    WebsiteCollector,
     parse_conntrack_line,
     parse_dns_response,
     parse_http_host,
@@ -37,6 +38,15 @@ class FakeTailscaleClient(TailscaleClient):
 
 
 class TailscaleTests(unittest.TestCase):
+    def test_status_retries_only_one_timeout(self):
+        client = TailscaleClient("/unused")
+        with patch.object(client, "_get", side_effect=[TimeoutError(), {"Peer": {}}]):
+            self.assertEqual(client.status(), {"Peer": {}})
+        with patch.object(client, "_get", side_effect=TimeoutError) as request:
+            with self.assertRaises(TimeoutError):
+                client.status()
+            self.assertEqual(request.call_count, 2)
+
     def test_status_maps_user_and_each_ip(self):
         client = FakeTailscaleClient(
             {
@@ -1515,6 +1525,21 @@ class FirewallParserTests(unittest.TestCase):
 
 
 class WebsiteParserTests(unittest.TestCase):
+    def test_old_connections_do_not_block_new_accounted_flows(self):
+        db = Mock()
+        collector = WebsiteCollector(db, "tailscale0", 180)
+        old = "tcp src=100.64.4.2 dst=93.184.216.34 sport=50000 dport=443"
+        new = old.replace("50000", "50001") + " bytes=10 src=93.184.216.34 sport=443 bytes=20"
+        with patch.object(collector, "_conntrack_lines", return_value=[old, new]):
+            with patch.object(Path, "read_text", return_value="1\n"):
+                collector.collect()
+            flows = db.record_website_flows.call_args.args[0]
+            self.assertEqual(len(flows), 1)
+            self.assertEqual(flows[0]["download_bytes"], 20)
+            with patch.object(Path, "read_text", return_value="0\n"):
+                with self.assertRaisesRegex(RuntimeError, "nf_conntrack_acct"):
+                    collector.collect()
+
     def test_vps_dns_mapping_is_available_to_other_devices(self):
         cache = DnsCache()
         cache.add(

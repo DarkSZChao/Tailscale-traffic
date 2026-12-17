@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from .database import Database
 
@@ -869,10 +870,17 @@ class WebsiteCollector:
                 }
             )
         if missing_accounting:
-            raise RuntimeError(
-                "conntrack 未提供字节计数，请启用 "
-                "net.netfilter.nf_conntrack_acct=1"
-            )
+            # Connections created before accounting was enabled lack counters
+            # until they expire. The parser already skips these individual rows.
+            try:
+                enabled = Path("/proc/sys/net/netfilter/nf_conntrack_acct").read_text().strip() == "1"
+            except OSError:
+                enabled = bool(flows)
+            if not enabled:
+                raise RuntimeError(
+                    "conntrack 未提供字节计数，请启用 "
+                    "net.netfilter.nf_conntrack_acct=1"
+                )
         self.database.record_website_flows(
             flows,
             ignored_device_ips or (),

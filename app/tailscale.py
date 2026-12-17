@@ -57,7 +57,12 @@ class TailscaleClient:
             connection.close()
 
     def status(self) -> dict[str, Any]:
-        return self._get("/localapi/v0/status")
+        path = "/localapi/v0/status"
+        try:
+            return self._get(path)
+        except TimeoutError:
+            # Retry once on a fresh socket before failing this collection cycle.
+            return self._get(path)
 
     @staticmethod
     def _device_name(
